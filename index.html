@@ -133,6 +133,19 @@ table.rt{width:100%;border-collapse:collapse;font-size:15px}table.rt td{padding:
 <div id="pop"></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<!-- Online play with Firebase Realtime Database (used when the config below is filled in) -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+/* Paste your Firebase web app config here (Firebase console > Project settings > Your apps). databaseURL is required. */
+window.FIREBASE_CONFIG = {
+  apiKey: "",
+  authDomain: "",
+  databaseURL: "",
+  projectId: "",
+  appId: ""
+};
+</script>
 <script>
 {
 const $=s=>document.querySelector(s);
@@ -229,14 +242,35 @@ let bt=0;function schedule(){clearTimeout(bt);if(mode==='guest'||!S||S.ph!=='pla
 
 /* ---------- commit / network ---------- */
 function commit(){S.rev=(S.rev||0)+1;render();if(mode==='host'&&nr)pushHost();schedule()}
-function pushHost(){let s=JSON.stringify(S);while(s.length>3800&&S.lg.length>1){S.lg.pop();s=JSON.stringify(S)}nr.presence({host:1,g:S}).catch(()=>{})}
+function pushHost(){let s=JSON.stringify(S);while(!fbDb&&s.length>3800&&S.lg.length>1){S.lg.pop();s=JSON.stringify(S)}nr.presence({host:1,g:S}).catch(()=>{})}
 let roomP=null;function roomNS(){if(!roomP)roomP=(window.claude&&typeof claude.use==='function')?claude.use('room').catch(()=>null):Promise.resolve(null);return roomP}
-roomNS().then(r=>{$('#onNote').textContent=r?'Create a room and send the 4-letter code to friends who can open this page.':'Online play needs this page opened from its claude.ai link while signed in. You can still play on this device.';$('#bCreate').disabled=$('#bJoin').disabled=!r});
+const fbReady=()=>{const c=window.FIREBASE_CONFIG;return !!(window.firebase&&firebase.database&&c&&c.databaseURL)};
+let fbDb=null;const fbInit=()=>{if(!fbDb){if(!firebase.apps.length)firebase.initializeApp(window.FIREBASE_CONFIG);fbDb=firebase.database()}return fbDb};
+const plain=o=>JSON.parse(JSON.stringify(o));
+async function fbCreate(){const db=fbInit();$('#onNote').textContent='Opening room…';let code,ref;
+ try{for(let k=0;k<6;k++){code=mkCode();ref=db.ref('rooms/'+code);if(!(await ref.child('hostOn').get()).exists())break}
+  await ref.set({hostOn:true,created:firebase.database.ServerValue.TIMESTAMP});ref.onDisconnect().remove()}
+ catch(e){$('#onNote').textContent='Could not reach Firebase. Check the config and database rules.';return}
+ let known={};const pRef=ref.child('peers');
+ nr={presence:p=>p&&p.g?ref.child('state').set(plain(p.g)):Promise.resolve(),leave:()=>{pRef.off();ref.onDisconnect().cancel();return ref.remove()}};
+ mode='host';myId='H';seen={};S={ph:'lobby',code,P:[{id:'H',nm:myName(),tk:myTok,c:0,bot:0}],lg:[],msg:'',rev:0};
+ pRef.on('value',sn=>{const v=sn.val()||{};const peers=Object.keys(v).map(id=>({peer:id,presence:v[id]||{},sameTab:false,kind:'viewer'}));const left=Object.keys(known).filter(id=>!v[id]).map(id=>({peer:id}));known=v;if(S)onHostPeers({peers,left})});
+ hideMenu();commit()}
+async function fbJoin(code){const db=fbInit(),ref=db.ref('rooms/'+code);$('#onNote').textContent='Joining '+code+'…';
+ try{const h=await ref.child('hostOn').get();if(!h.exists()){$('#onNote').textContent='No game found with code '+code+'.';return}}catch(e){$('#onNote').textContent='Could not reach Firebase. Check the config and database rules.';return}
+ const me=ref.child('peers').push();me.onDisconnect().remove();
+ nr={presence:p=>me.update(plain(p)),leave:()=>{ref.child('state').off();me.onDisconnect().cancel();return me.remove()}};
+ mode='guest';myId=me.key;S=null;seq=0;hostSeen=false;pend=false;
+ await me.set({nm:myName(),tk:myTok,act:{s:0,t:'',a:0}});
+ ref.child('state').on('value',sn=>{const g=sn.val();if(!g){if(hostSeen){toast('The host left the game')}return}
+  if(!hostSeen){hostSeen=true;hideMenu()}if(!Array.isArray(g.P))return;g.lg=Array.isArray(g.lg)?g.lg:[];S=g;pend=false;render()})}
+roomNS().then(r=>{if(fbReady()){$('#onNote').textContent='Create a room and send the 4-letter code to friends. They open this same page and tap Join.';$('#bCreate').disabled=$('#bJoin').disabled=false;return}
+ $('#onNote').textContent=r?'Create a room and send the 4-letter code to friends who can open this page.':'Online play needs this page opened from its claude.ai link while signed in. You can still play on this device.';$('#bCreate').disabled=$('#bJoin').disabled=!r});
 const mkCode=()=>Array.from({length:4},()=>'ABCDEFGHJKMNPQRSTUVWXYZ'[Math.floor(Math.random()*23)]).join('');
 const freeTok=(w)=>{const u=S.P.map(p=>p.tk);w=(w|0)%6;if(!u.includes(w))return w;for(let i=0;i<6;i++)if(!u.includes(i))return i;return 0};
 const freeCol=()=>{const u=S.P.map(p=>p.c);for(let i=0;i<6;i++)if(!u.includes(i))return i;return 0};
 function myName(){const n=clean($('#nm').value)||'Player';try{localStorage.setItem('ir_nm',n);localStorage.setItem('ir_tok',myTok)}catch(e){}return n}
-async function createRoom(){const r=await roomNS();if(!r)return;const code=mkCode();$('#onNote').textContent='Opening room…';
+async function createRoom(){if(fbReady())return fbCreate();const r=await roomNS();if(!r)return;const code=mkCode();$('#onNote').textContent='Opening room…';
  try{nr=await r.join('idam-'+code.toLowerCase())}catch(e){$('#onNote').textContent='Could not open a room ('+(e&&e.code||'error')+'). Try again.';return}
  mode='host';myId='H';seen={};S={ph:'lobby',code,P:[{id:'H',nm:myName(),tk:myTok,c:0,bot:0}],lg:[],msg:'',rev:0};
  nr.onPeers(onHostPeers,()=>toast('Room connection lost'));hideMenu();commit()}
@@ -249,6 +283,7 @@ function onHostPeers(ch){let c=false;
   if(S.ph==='lobby')S.P.splice(idx,1);else if(!S.P[idx].bot){S.P[idx].bot=1;S.P[idx].nm=S.P[idx].nm.slice(0,9)+' (CPU)';if(S.lg)lg(S.P[idx].nm+' left, a CPU takes over')}c=true}
  if(c)commit()}
 async function joinRoom(){const code=clean($('#jcode').value).toUpperCase().replace(/[^A-Z]/g,'');if(code.length!==4){$('#onNote').textContent='Enter the 4-letter room code.';return}
+ if(fbReady())return fbJoin(code);
  const r=await roomNS();if(!r)return;$('#onNote').textContent='Joining '+code+'…';
  try{nr=await r.join('idam-'+code.toLowerCase())}catch(e){$('#onNote').textContent='Could not join ('+(e&&e.code||'error')+').';return}
  mode='guest';S=null;seq=0;hostSeen=false;lastG=null;await nr.presence({nm:myName(),tk:myTok,act:{s:0}}).catch(()=>{});
